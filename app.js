@@ -2,14 +2,14 @@ import {
   classifyAndValidateFile,
   createPrivacyVault,
   formatBytes
-} from './privacy.js?v=2';
+} from './privacy.js?v=3';
 import {
   buildCodeRows,
   computeGridLayout,
   mutateCodeRows,
   renderCodeFrame,
   sampleLuminance
-} from './renderer.js?v=2';
+} from './renderer.js?v=3';
 
 // DOM references
 const homeView = document.getElementById('homeView');
@@ -28,6 +28,7 @@ const outCtx = outputCanvas.getContext('2d', { alpha: false });
 const btnInvert = document.getElementById('btnInvert');
 const btnReplay = document.getElementById('btnReplay');
 const btnPlayPause = document.getElementById('btnPlayPause');
+const btnExportVideo = document.getElementById('btnExportVideo');
 const btnSavePng = document.getElementById('btnSavePng');
 const btnNewPhoto = document.getElementById('btnNewPhoto');
 const btnNewVideo = document.getElementById('btnNewVideo');
@@ -36,6 +37,7 @@ const btnClear = document.getElementById('btnClear');
 const videoControls = document.getElementById('videoControls');
 const videoTime = document.getElementById('videoTime');
 const seekBar = document.getElementById('seekBar');
+const btnLoop = document.getElementById('btnLoop');
 const btnMute = document.getElementById('btnMute');
 const footerPolicy = document.getElementById('footerPolicy');
 const footerMemory = document.getElementById('footerMemory');
@@ -58,17 +60,27 @@ vault.registerCanvas(samplerCanvas);
 // Session state (strictly in-memory)
 let activeKind = null; // 'image' | 'video' | null
 let activeObjectUrl = null;
+let activeFileBaseName = 'codeframe-output';
 let layout = null;
 let codeRows = [];
 let photoLum = null;
 let photoRawRgba = null;
 let invertPolarity = false;
+let loopEnabled = true;
 let rafId = null;
 let revealRow = 0;
 let frameTick = 0;
 let lastVideoSampleMs = 0;
 let isSeeking = false;
 let dpr = Math.min(2, window.devicePixelRatio || 1);
+
+// Video export state (strictly client-side MediaRecorder)
+let mediaRecorder = null;
+let recordedChunks = [];
+let isExporting = false;
+let exportMimeType = '';
+let exportExt = 'webm';
+let exportStream = null;
 
 function showError(msg) {
   errorMessage.textContent = msg;
@@ -87,11 +99,50 @@ function stopLoop() {
   }
 }
 
+function stopExport(saveFile = false) {
+  if (!mediaRecorder && !isExporting) return;
+  const recorder = mediaRecorder;
+  isExporting = false;
+
+  if (recorder && recorder.state !== 'inactive') {
+    if (!saveFile) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+    }
+    try { recorder.stop(); } catch (_) {}
+  } else if (!saveFile) {
+    cleanupExportResources();
+  }
+
+  btnExportVideo.textContent = 'Export Video';
+  btnExportVideo.classList.remove('active');
+}
+
+function cleanupExportResources() {
+  mediaRecorder = null;
+  recordedChunks = [];
+  if (exportStream) {
+    try {
+      exportStream.getTracks().forEach((t) => t.stop());
+    } catch (_) {}
+    exportStream = null;
+  }
+  isExporting = false;
+  btnExportVideo.textContent = 'Export Video';
+  btnExportVideo.classList.remove('active');
+}
+
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function stripExt(name) {
+  const safe = (name || 'codeframe-output').replace(/[^\w.-]+/g, '_');
+  const idx = safe.lastIndexOf('.');
+  return idx > 0 ? safe.slice(0, idx) : safe;
 }
 
 function configureCanvasForLayout(nextLayout) {
@@ -104,9 +155,13 @@ function configureCanvasForLayout(nextLayout) {
 
   samplerCanvas.width = nextLayout.cols;
   samplerCanvas.height = nextLayout.rows;
+  samplerCtx.imageSmoothingEnabled = true;
+  samplerCtx.imageSmoothingQuality = 'high';
 }
 
 function wipeSession(returnHome = false, reason = 'manual') {
+  stopExport(false);
+  cleanupExportResources();
   stopLoop();
 
   if (activeObjectUrl) {
@@ -134,6 +189,7 @@ function wipeSession(returnHome = false, reason = 'manual') {
   vault.purgeAll(reason);
 
   btnPlayPause.hidden = true;
+  btnExportVideo.hidden = true;
   videoControls.hidden = true;
   btnInvert.classList.toggle('active', invertPolarity);
 
@@ -144,6 +200,8 @@ function wipeSession(returnHome = false, reason = 'manual') {
 }
 
 vault.registerCleanup(() => {
+  stopExport(false);
+  cleanupExportResources();
   stopLoop();
   if (photoLum) {
     try { photoLum.fill(0); } catch (_) {}
@@ -173,14 +231,13 @@ function startPhotoReveal() {
   consoleStatus.textContent = 'Running code output...';
 
   const totalRows = layout.rows;
-  const rowsPerFrame = Math.max(1, Math.ceil(totalRows / 95)); // ~1.6s smooth live build
+  const rowsPerFrame = Math.max(1, Math.ceil(totalRows / 90));
 
   const step = () => {
     revealRow = Math.min(totalRows, revealRow + rowsPerFrame);
     renderCodeFrame(outCtx, layout, codeRows, photoLum, {
       visibleRows: revealRow,
-      showCursor: revealRow < totalRows,
-      tickOffset: 0
+      showCursor: revealRow < totalRows
     });
 
     if (revealRow < totalRows) {
@@ -199,6 +256,7 @@ function handlePhotoFile(file) {
   wipeSession(false, 'replace-photo');
   invertPolarity = false;
   btnInvert.classList.remove('active');
+  activeFileBaseName = stripExt(file.name);
 
   const url = vault.trackObjectUrl(file);
   activeObjectUrl = url;
@@ -207,6 +265,7 @@ function handlePhotoFile(file) {
   enterOutputView(`${file.name} (${formatBytes(file.size)})`);
   consoleStatus.textContent = 'Reading image...';
   btnPlayPause.hidden = true;
+  btnExportVideo.hidden = true;
   btnReplay.hidden = false;
   videoControls.hidden = true;
 
@@ -221,29 +280,26 @@ function handlePhotoFile(file) {
         img.naturalHeight || img.height,
         stageRect.width - 16,
         stageRect.height - 16,
-        152,
+        220,
+        126,
         outCtx
       );
       configureCanvasForLayout(layout);
 
-      // Draw once into tiny offscreen sampler canvas and read pixels
       samplerCtx.fillStyle = '#000000';
       samplerCtx.fillRect(0, 0, layout.cols, layout.rows);
       samplerCtx.drawImage(img, 0, 0, layout.cols, layout.rows);
 
       const imageData = samplerCtx.getImageData(0, 0, layout.cols, layout.rows);
-      // Save compact sampled copy strictly for Invert toggle; zeroed on clear/exit
       photoRawRgba = new Uint8ClampedArray(imageData.data);
       vault.trackBuffer(photoRawRgba);
 
       photoLum = sampleLuminance(photoRawRgba, layout.cols, layout.rows, invertPolarity);
       vault.trackBuffer(photoLum);
 
-      // Generate realistic random coding text rows
       codeRows = buildCodeRows(layout.cols, layout.rows);
 
-      // IMMEDIATELY delete original uploaded photo URL & clear sampler canvas
-      // Clear event handlers BEFORE removing src so the browser does not fire a spurious error event
+      // Detach handlers BEFORE clearing src so browser never fires a spurious error
       img.onload = null;
       img.onerror = null;
       img.removeAttribute('src');
@@ -276,12 +332,11 @@ function handlePhotoFile(file) {
   img.src = url;
 }
 
-/* ---------------- VIDEO FLOW (max 200 MB) ---------------- */
+/* ---------------- VIDEO FLOW (max 200 MB, looping + export) ---------------- */
 function drawCurrentVideoFrame(timestamp) {
   if (!layout || activeKind !== 'video') return;
 
-  // Throttle sampling cleanly to ~30 FPS for crisp, fluid performance on 200 MB videos
-  if (timestamp - lastVideoSampleMs >= 33) {
+  if (timestamp - lastVideoSampleMs >= 32) {
     lastVideoSampleMs = timestamp;
     if (sourceVideo.readyState >= 2) {
       try {
@@ -291,22 +346,27 @@ function drawCurrentVideoFrame(timestamp) {
 
         frameTick++;
         if (frameTick % 2 === 0) {
-          mutateCodeRows(codeRows, 22);
+          mutateCodeRows(codeRows, 30);
         }
 
         renderCodeFrame(outCtx, layout, codeRows, lum, {
           visibleRows: layout.rows,
-          showCursor: false,
-          tickOffset: frameTick % 6
+          showCursor: false
         });
 
         lum.fill(0);
       } catch (_) {}
     }
 
-    if (!isSeeking && Number.isFinite(sourceVideo.duration) && sourceVideo.duration > 0) {
-      seekBar.value = String(Math.round((sourceVideo.currentTime / sourceVideo.duration) * 1000));
-      videoTime.textContent = `${formatTime(sourceVideo.currentTime)} / ${formatTime(sourceVideo.duration)}`;
+    if (Number.isFinite(sourceVideo.duration) && sourceVideo.duration > 0) {
+      if (!isSeeking) {
+        seekBar.value = String(Math.round((sourceVideo.currentTime / sourceVideo.duration) * 1000));
+        videoTime.textContent = `${formatTime(sourceVideo.currentTime)} / ${formatTime(sourceVideo.duration)}`;
+      }
+      if (isExporting) {
+        const pct = Math.min(99, Math.round((sourceVideo.currentTime / sourceVideo.duration) * 100));
+        consoleStatus.textContent = `Exporting video... ${pct}%`;
+      }
     }
   }
 
@@ -317,10 +377,146 @@ function drawCurrentVideoFrame(timestamp) {
   }
 }
 
+function chooseSupportedVideoMime() {
+  const candidates = [
+    { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
+    { mime: 'video/mp4', ext: 'mp4' },
+    { mime: 'video/webm;codecs=vp9,opus', ext: 'webm' },
+    { mime: 'video/webm;codecs=vp9', ext: 'webm' },
+    { mime: 'video/webm;codecs=vp8,opus', ext: 'webm' },
+    { mime: 'video/webm;codecs=vp8', ext: 'webm' },
+    { mime: 'video/webm', ext: 'webm' }
+  ];
+  if (typeof MediaRecorder === 'undefined') return null;
+  for (const c of candidates) {
+    if (MediaRecorder.isTypeSupported(c.mime)) return c;
+  }
+  return null;
+}
+
+function startVideoExport() {
+  if (activeKind !== 'video' || !layout || !outputCanvas.captureStream) {
+    consoleStatus.textContent = 'Video export is not supported in this browser.';
+    return;
+  }
+
+  if (isExporting) {
+    stopExport(true);
+    return;
+  }
+
+  const format = chooseSupportedVideoMime();
+  if (!format) {
+    consoleStatus.textContent = 'No supported video recording format found in this browser.';
+    return;
+  }
+
+  exportMimeType = format.mime;
+  exportExt = format.ext;
+  recordedChunks = [];
+
+  try {
+    const canvasStream = outputCanvas.captureStream(30);
+    const tracks = [...canvasStream.getVideoTracks()];
+
+    // Safely include original audio track if supported by the browser
+    try {
+      const vidCapture = sourceVideo.captureStream
+        ? sourceVideo.captureStream()
+        : sourceVideo.mozCaptureStream
+          ? sourceVideo.mozCaptureStream()
+          : null;
+      if (vidCapture) {
+        vidCapture.getAudioTracks().forEach((t) => tracks.push(t));
+      }
+    } catch (_) {}
+
+    exportStream = new MediaStream(tracks);
+    mediaRecorder = new MediaRecorder(exportStream, {
+      mimeType: exportMimeType,
+      videoBitsPerSecond: 6_000_000
+    });
+  } catch (err) {
+    cleanupExportResources();
+    consoleStatus.textContent = `Could not start export (${err?.message || 'error'}).`;
+    return;
+  }
+
+  mediaRecorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+  };
+
+  mediaRecorder.onstop = () => {
+    const chunks = recordedChunks;
+    const ext = exportExt;
+    const mime = exportMimeType.split(';')[0];
+    cleanupExportResources();
+
+    // Restore user's loop preference
+    sourceVideo.loop = loopEnabled;
+
+    if (chunks.length > 0) {
+      const blob = new Blob(chunks, { type: mime });
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = dlUrl;
+      a.download = `${activeFileBaseName}-codeframe.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => {
+        try { URL.revokeObjectURL(dlUrl); } catch (_) {}
+      }, 2500);
+      consoleStatus.textContent = `Exported .${ext} (local download) — loop active`;
+    } else {
+      consoleStatus.textContent = 'Export cancelled (no frames recorded)';
+    }
+
+    if (activeKind === 'video' && loopEnabled && sourceVideo.paused) {
+      sourceVideo.currentTime = 0;
+      sourceVideo.play().then(() => {
+        btnPlayPause.textContent = 'Pause';
+        stopLoop();
+        rafId = requestAnimationFrame(drawCurrentVideoFrame);
+      }).catch(() => {});
+    }
+  };
+
+  isExporting = true;
+  btnExportVideo.textContent = 'Stop Export';
+  btnExportVideo.classList.add('active');
+  consoleStatus.textContent = 'Exporting video... 0%';
+
+  // Record cleanly from start to end of one full cycle
+  sourceVideo.loop = false;
+  const startRecording = () => {
+    if (!isExporting || !mediaRecorder) return;
+    mediaRecorder.start(250);
+    sourceVideo.play().then(() => {
+      btnPlayPause.textContent = 'Pause';
+      stopLoop();
+      rafId = requestAnimationFrame(drawCurrentVideoFrame);
+    }).catch(() => {
+      stopExport(false);
+    });
+  };
+
+  if (sourceVideo.currentTime > 0.05) {
+    sourceVideo.addEventListener('seeked', startRecording, { once: true });
+    sourceVideo.currentTime = 0;
+  } else {
+    startRecording();
+  }
+}
+
 function handleVideoFile(file) {
   wipeSession(false, 'replace-video');
   invertPolarity = false;
+  loopEnabled = true;
   btnInvert.classList.remove('active');
+  btnLoop.classList.add('active');
+  btnLoop.textContent = 'Loop: On';
+  activeFileBaseName = stripExt(file.name);
 
   const url = vault.trackObjectUrl(file);
   activeObjectUrl = url;
@@ -330,13 +526,17 @@ function handleVideoFile(file) {
   consoleStatus.textContent = 'Loading video locally...';
   btnPlayPause.hidden = false;
   btnPlayPause.textContent = 'Pause';
+  btnExportVideo.hidden = false;
+  btnExportVideo.textContent = 'Export Video';
+  btnExportVideo.classList.remove('active');
   btnReplay.hidden = true;
   videoControls.hidden = false;
   btnMute.textContent = 'Unmute';
   sourceVideo.muted = true;
+  sourceVideo.loop = true;
   seekBar.value = '0';
   videoTime.textContent = '0:00 / 0:00';
-  footerPolicy.textContent = 'Processing locally from device memory. Deleted automatically when playback ends or when you leave.';
+  footerPolicy.textContent = 'Playing locally in a loop. Deleted automatically when cleared or when you leave this page.';
 
   sourceVideo.onloadedmetadata = () => {
     if (activeObjectUrl !== url) return;
@@ -346,13 +546,14 @@ function handleVideoFile(file) {
       sourceVideo.videoHeight || 360,
       stageRect.width - 16,
       stageRect.height - 16,
-      144,
+      176,
+      100,
       outCtx
     );
     configureCanvasForLayout(layout);
     codeRows = buildCodeRows(layout.cols, layout.rows);
     videoTime.textContent = `0:00 / ${formatTime(sourceVideo.duration)}`;
-    consoleStatus.textContent = 'Live code running';
+    consoleStatus.textContent = 'Live code running (loop on)';
     lastVideoSampleMs = 0;
 
     sourceVideo.play().then(() => {
@@ -369,22 +570,21 @@ function handleVideoFile(file) {
 
   sourceVideo.onended = () => {
     if (activeObjectUrl !== url) return;
-    stopLoop();
-    btnPlayPause.textContent = 'Play';
-    consoleStatus.textContent = 'Playback complete — deleting video';
-    // Automatically wipe local video source after visual playback finishes
-    if (activeObjectUrl) {
-      vault.revokeObjectUrl(activeObjectUrl);
-      activeObjectUrl = null;
+    if (isExporting) {
+      stopExport(true);
+      return;
     }
-    vault.scrubElementBuffers(sourceVideo, videoInput);
-    samplerCtx.clearRect(0, 0, samplerCanvas.width, samplerCanvas.height);
-    samplerCanvas.width = 0;
-    samplerCanvas.height = 0;
-    videoControls.hidden = true;
-    btnPlayPause.hidden = true;
-    footerPolicy.textContent = 'Video playback finished and source file was deleted from memory. Zero bytes retained.';
-    consoleStatus.textContent = 'Completed — source deleted';
+    if (loopEnabled) {
+      sourceVideo.currentTime = 0;
+      sourceVideo.play().then(() => {
+        stopLoop();
+        rafId = requestAnimationFrame(drawCurrentVideoFrame);
+      }).catch(() => {});
+    } else {
+      stopLoop();
+      btnPlayPause.textContent = 'Play';
+      consoleStatus.textContent = 'Playback finished';
+    }
   };
 
   sourceVideo.onerror = () => {
@@ -448,8 +648,7 @@ btnInvert.addEventListener('click', () => {
     vault.trackBuffer(photoLum);
     renderCodeFrame(outCtx, layout, codeRows, photoLum, {
       visibleRows: layout.rows,
-      showCursor: false,
-      tickOffset: 0
+      showCursor: false
     });
   } else if (activeKind === 'video' && layout && sourceVideo.paused) {
     lastVideoSampleMs = 0;
@@ -469,7 +668,7 @@ btnPlayPause.addEventListener('click', () => {
   if (sourceVideo.paused) {
     sourceVideo.play().then(() => {
       btnPlayPause.textContent = 'Pause';
-      consoleStatus.textContent = 'Live code running';
+      if (!isExporting) consoleStatus.textContent = loopEnabled ? 'Live code running (loop on)' : 'Live code running';
       stopLoop();
       rafId = requestAnimationFrame(drawCurrentVideoFrame);
     }).catch(() => {});
@@ -477,7 +676,19 @@ btnPlayPause.addEventListener('click', () => {
     sourceVideo.pause();
     stopLoop();
     btnPlayPause.textContent = 'Play';
-    consoleStatus.textContent = 'Paused';
+    if (!isExporting) consoleStatus.textContent = 'Paused';
+  }
+});
+
+btnExportVideo.addEventListener('click', startVideoExport);
+
+btnLoop.addEventListener('click', () => {
+  loopEnabled = !loopEnabled;
+  sourceVideo.loop = loopEnabled && !isExporting;
+  btnLoop.classList.toggle('active', loopEnabled);
+  btnLoop.textContent = loopEnabled ? 'Loop: On' : 'Loop: Off';
+  if (!isExporting && activeKind === 'video' && !sourceVideo.paused) {
+    consoleStatus.textContent = loopEnabled ? 'Live code running (loop on)' : 'Live code running';
   }
 });
 
@@ -515,7 +726,7 @@ btnSavePng.addEventListener('click', () => {
     const dataUrl = outputCanvas.toDataURL('image/png');
     const a = document.createElement('a');
     a.href = dataUrl;
-    a.download = 'codeframe-output.png';
+    a.download = `${activeFileBaseName}-codeframe.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -536,22 +747,21 @@ window.addEventListener('resize', () => {
     const prevCols = layout.cols;
     const prevRows = layout.rows;
     const charAspect = layout.charAspect || 0.52;
-    const lineHeightFactor = layout.lineHeightFactor || 1.06;
+    const lineHeightFactor = layout.lineHeightFactor || 1.04;
     const cellH = Math.min((stageRect.height - 16) / prevRows, (stageRect.width - 16) / prevCols / charAspect);
     const cellW = cellH * charAspect;
     layout = {
       ...layout,
       cellW,
       cellH,
-      canvasW: Math.max(1, Math.floor(prevCols * cellW)),
-      canvasH: Math.max(1, Math.floor(prevRows * cellH)),
-      fontSize: Math.max(6, cellH / lineHeightFactor)
+      canvasW: Math.max(1, Math.round(prevCols * cellW)),
+      canvasH: Math.max(1, Math.round(prevRows * cellH)),
+      fontSize: Math.max(4.5, cellH / lineHeightFactor)
     };
     configureCanvasForLayout(layout);
     renderCodeFrame(outCtx, layout, codeRows, photoLum, {
       visibleRows: layout.rows,
-      showCursor: false,
-      tickOffset: 0
+      showCursor: false
     });
   }, 120);
 });

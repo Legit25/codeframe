@@ -10,7 +10,7 @@
   <meta name="description" content="Client-side image and video to live code renderer. Image limit 8 MB, video limit 200 MB. Zero retention, no cache, no storage." />
   <title>CodeFrame — Live Code Visual Renderer</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000'/%3E%3Ctext x='16' y='21' text-anchor='middle' fill='%23fff' font-family='monospace' font-size='14'%3E%7B%7D%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css?v=2" />
+  <link rel="stylesheet" href="styles.css?v=3" />
 </head>
 <body>
   <!-- Homepage View: Minimal Pure Black, Strictly Two Upload Options -->
@@ -67,6 +67,7 @@
         <button type="button" class="bar-btn" id="btnInvert" title="Invert luminance polarity">Invert</button>
         <button type="button" class="bar-btn" id="btnReplay" title="Replay live rendering">Replay</button>
         <button type="button" class="bar-btn" id="btnPlayPause" hidden>Pause</button>
+        <button type="button" class="bar-btn" id="btnExportVideo" hidden>Export Video</button>
         <button type="button" class="bar-btn" id="btnSavePng">Save PNG</button>
         <button type="button" class="bar-btn" id="btnNewPhoto">Upload Photo</button>
         <button type="button" class="bar-btn" id="btnNewVideo">Upload Video</button>
@@ -81,6 +82,7 @@
     <div class="video-controls" id="videoControls" hidden>
       <span class="time-label" id="videoTime">0:00 / 0:00</span>
       <input type="range" id="seekBar" min="0" max="1000" value="0" aria-label="Video timeline" />
+      <button type="button" class="bar-btn active" id="btnLoop">Loop: On</button>
       <button type="button" class="bar-btn" id="btnMute">Unmute</button>
     </div>
 
@@ -96,6 +98,6 @@
   <video id="sourceVideo" playsinline muted style="position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0;pointer-events:none;"></video>
   <canvas id="samplerCanvas" hidden></canvas>
 
-  <script type="module" src="app.js?v=2"></script>
+  <script type="module" src="app.js?v=3"></script>
 </body>
 </html>
