@@ -2,14 +2,14 @@ import {
   classifyAndValidateFile,
   createPrivacyVault,
   formatBytes
-} from './privacy.js';
+} from './privacy.js?v=2';
 import {
   buildCodeRows,
   computeGridLayout,
   mutateCodeRows,
   renderCodeFrame,
   sampleLuminance
-} from './renderer.js';
+} from './renderer.js?v=2';
 
 // DOM references
 const homeView = document.getElementById('homeView');
@@ -243,9 +243,12 @@ function handlePhotoFile(file) {
       codeRows = buildCodeRows(layout.cols, layout.rows);
 
       // IMMEDIATELY delete original uploaded photo URL & clear sampler canvas
+      // Clear event handlers BEFORE removing src so the browser does not fire a spurious error event
+      img.onload = null;
+      img.onerror = null;
+      img.removeAttribute('src');
       vault.revokeObjectUrl(url);
       activeObjectUrl = null;
-      img.src = '';
       samplerCtx.clearRect(0, 0, samplerCanvas.width, samplerCanvas.height);
       samplerCanvas.width = 0;
       samplerCanvas.height = 0;
@@ -253,14 +256,21 @@ function handlePhotoFile(file) {
 
       startPhotoReveal();
     } catch (err) {
+      img.onload = null;
+      img.onerror = null;
+      img.removeAttribute('src');
       wipeSession(true, 'photo-error');
-      showError('Unable to process this image. Please try another file.');
+      showError(`Unable to process this image (${err?.message || 'unknown error'}). Please try another file.`);
     }
   };
 
   img.onerror = () => {
+    if (activeObjectUrl !== url) return;
+    img.onload = null;
+    img.onerror = null;
+    img.removeAttribute('src');
     wipeSession(true, 'photo-load-error');
-    showError('Could not load the selected image file.');
+    showError('Could not load the selected image file. Please try JPG, PNG, WebP, GIF, or BMP.');
   };
 
   img.src = url;
@@ -329,6 +339,7 @@ function handleVideoFile(file) {
   footerPolicy.textContent = 'Processing locally from device memory. Deleted automatically when playback ends or when you leave.';
 
   sourceVideo.onloadedmetadata = () => {
+    if (activeObjectUrl !== url) return;
     const stageRect = consoleStage.getBoundingClientRect();
     layout = computeGridLayout(
       sourceVideo.videoWidth || 640,
@@ -345,9 +356,11 @@ function handleVideoFile(file) {
     lastVideoSampleMs = 0;
 
     sourceVideo.play().then(() => {
+      if (activeObjectUrl !== url) return;
       stopLoop();
       rafId = requestAnimationFrame(drawCurrentVideoFrame);
     }).catch(() => {
+      if (activeObjectUrl !== url) return;
       btnPlayPause.textContent = 'Play';
       consoleStatus.textContent = 'Ready — press Play';
       drawCurrentVideoFrame(performance.now() + 50);
@@ -355,6 +368,7 @@ function handleVideoFile(file) {
   };
 
   sourceVideo.onended = () => {
+    if (activeObjectUrl !== url) return;
     stopLoop();
     btnPlayPause.textContent = 'Play';
     consoleStatus.textContent = 'Playback complete — deleting video';
@@ -374,6 +388,7 @@ function handleVideoFile(file) {
   };
 
   sourceVideo.onerror = () => {
+    if (activeObjectUrl !== url) return;
     wipeSession(true, 'video-error');
     showError('Could not decode this video format in your browser. Please try MP4 (H.264) or WebM.');
   };

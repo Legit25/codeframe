@@ -166,6 +166,9 @@ export function createPrivacyVault(onUpdate) {
   function scrubElementBuffers(videoEl, fileInputEl, svgContainerEl) {
     if (videoEl) {
       try {
+        videoEl.onloadedmetadata = null;
+        videoEl.onended = null;
+        videoEl.onerror = null;
         videoEl.pause();
         videoEl.removeAttribute('src');
         videoEl.srcObject = null;
