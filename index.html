@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="description" content="Client-side image and video to live code renderer. Image limit 8 MB, video limit 200 MB. Zero retention, no cache, no storage." />
+  <title>CodeFrame — Live Code Visual Renderer</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000'/%3E%3Ctext x='16' y='21' text-anchor='middle' fill='%23fff' font-family='monospace' font-size='14'%3E%7B%7D%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Homepage View: Minimal Pure Black, Strictly Two Upload Options -->
+  <main class="home" id="homeView">
+    <div class="home-inner">
+      <header class="home-header">
+        <h1 class="site-title">CodeFrame</h1>
+        <p class="site-description">
+          Convert any photograph or video into live running code output rendered directly inside your browser using structured variables, numeric values, and expressions.
+        </p>
+      </header>
+
+      <section class="upload-options" aria-label="Upload options">
+        <button type="button" class="upload-btn" id="btnUploadPhoto">
+          <span class="upload-btn-title">Upload Photo</span>
+          <span class="upload-btn-meta">Maximum 8 MB &middot; JPG, PNG, WebP, GIF, BMP, AVIF</span>
+        </button>
+
+        <button type="button" class="upload-btn" id="btnUploadVideo">
+          <span class="upload-btn-title">Upload Video</span>
+          <span class="upload-btn-meta">Maximum 200 MB &middot; MP4, WebM, MOV, OGG</span>
+        </button>
+      </section>
+
+      <p class="error-message" id="errorMessage" role="alert" hidden></p>
+
+      <section class="privacy-notice" aria-label="Data retention notice">
+        <p>
+          <strong>No Retention Policy:</strong> Images and videos are never uploaded, cached, or stored. All processing runs locally on your device or computer with zero server load. Files are deleted from memory once rendering completes and are automatically cleared when you leave or close this page.
+        </p>
+      </section>
+
+      <footer class="home-footer">
+        <span>Local Client-Side Processing</span>
+        <span class="sep">&middot;</span>
+        <span>No Cache</span>
+        <span class="sep">&middot;</span>
+        <span>No Storage</span>
+        <span class="sep">&middot;</span>
+        <span id="statusMemory">0 B Retained</span>
+      </footer>
+    </div>
+  </main>
+
+  <!-- Live Output View: Pure Black Terminal / Console Canvas -->
+  <section class="output-view" id="outputView" hidden aria-label="Live code output">
+    <header class="console-bar">
+      <div class="console-bar-left">
+        <span class="console-title" id="consoleTitle">Output</span>
+        <span class="console-status" id="consoleStatus">Initializing</span>
+      </div>
+
+      <div class="console-bar-right">
+        <button type="button" class="bar-btn" id="btnInvert" title="Invert luminance polarity">Invert</button>
+        <button type="button" class="bar-btn" id="btnReplay" title="Replay live rendering">Replay</button>
+        <button type="button" class="bar-btn" id="btnPlayPause" hidden>Pause</button>
+        <button type="button" class="bar-btn" id="btnSavePng">Save PNG</button>
+        <button type="button" class="bar-btn" id="btnNewPhoto">Upload Photo</button>
+        <button type="button" class="bar-btn" id="btnNewVideo">Upload Video</button>
+        <button type="button" class="bar-btn bar-btn-clear" id="btnClear">Clear &amp; Delete</button>
+      </div>
+    </header>
+
+    <div class="console-stage" id="consoleStage">
+      <canvas id="outputCanvas" aria-label="Live code visual rendering canvas"></canvas>
+    </div>
+
+    <div class="video-controls" id="videoControls" hidden>
+      <span class="time-label" id="videoTime">0:00 / 0:00</span>
+      <input type="range" id="seekBar" min="0" max="1000" value="0" aria-label="Video timeline" />
+      <button type="button" class="bar-btn" id="btnMute">Unmute</button>
+    </div>
+
+    <footer class="console-footer">
+      <span id="footerPolicy">Zero retention active. Source media is cleared on completion or exit.</span>
+      <span id="footerMemory">0 B Retained</span>
+    </footer>
+  </section>
+
+  <!-- Hidden file inputs and processing elements (strictly in-memory) -->
+  <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" hidden />
+  <input type="file" id="videoInput" accept="video/mp4,video/webm,video/quicktime,video/ogg,video/x-m4v" hidden />
+  <video id="sourceVideo" playsinline muted hidden></video>
+  <canvas id="samplerCanvas" hidden></canvas>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
